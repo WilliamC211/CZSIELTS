@@ -35,6 +35,7 @@ function defaultState() {
     },
     sessions: [],
     vocab: [],
+    materials: [],
   };
 }
 
@@ -53,6 +54,7 @@ function load() {
       profile: { ...base.profile, ...(src.profile || {}) },
       sessions: Array.isArray(src.sessions) ? src.sessions : [],
       vocab: Array.isArray(src.vocab) ? src.vocab : [],
+      materials: Array.isArray(src.materials) ? src.materials : [],
     };
   } catch (e) {
     console.warn('加载本地数据失败', e);
@@ -136,6 +138,38 @@ export function deleteWord(id) {
   save();
 }
 
+// ---------- 素材（元数据；文件本体在 IndexedDB，见 materials.js） ----------
+export function addMaterial(meta) {
+  const m = {
+    id: uid(),
+    skill: 'listening',
+    category: 'practice', // practice | answer
+    name: '未命名素材',
+    type: '',
+    size: 0,
+    note: '',
+    source: '',
+    addedAt: new Date().toISOString(),
+    ...meta,
+  };
+  state.materials.unshift(m);
+  save();
+  return m;
+}
+
+export function updateMaterial(id, patch) {
+  const m = state.materials.find((x) => x.id === id);
+  if (!m) return null;
+  Object.assign(m, patch);
+  save();
+  return m;
+}
+
+export function removeMaterialMeta(id) {
+  state.materials = state.materials.filter((x) => x.id !== id);
+  save();
+}
+
 // ---------- 个人与目标 ----------
 export function updateProfile(patch) {
   Object.assign(state.profile, patch);
@@ -179,10 +213,13 @@ function mergeData(incoming) {
   for (const s of state.sessions) if (!byId(incoming.sessions).has(s.id)) mergedSessions.push(s);
   const mergedVocab = [...byId(incoming.vocab).values()];
   for (const w of state.vocab) if (!byId(incoming.vocab).has(w.id)) mergedVocab.push(w);
+  const mergedMaterials = [...byId(incoming.materials || []).values()];
+  for (const m of state.materials) if (!byId(incoming.materials || []).has(m.id)) mergedMaterials.push(m);
   return {
     profile: state.profile,
     sessions: mergedSessions.sort((a, b) => (a.date < b.date ? 1 : -1)),
     vocab: mergedVocab,
+    materials: mergedMaterials,
   };
 }
 
@@ -191,6 +228,10 @@ export function applyImport(payload, mode) {
     profile: { ...defaultState().profile, ...(payload.data.profile || {}) },
     sessions: Array.isArray(payload.data.sessions) ? payload.data.sessions : [],
     vocab: Array.isArray(payload.data.vocab) ? payload.data.vocab : [],
+    // 进度备份不含文件本体，导入的素材一律先标记为「文件未包含」，由 app 层检查本地 IDB 后自愈
+    materials: Array.isArray(payload.data.materials)
+      ? payload.data.materials.map((m) => ({ ...m, missing: true }))
+      : [],
   };
   state = mode === 'merge' ? mergeData(incoming) : incoming;
   save();
@@ -202,6 +243,7 @@ export function applyImport(payload, mode) {
 export function resetAll() {
   state = defaultState();
   save();
+  try { localStorage.removeItem('ielts-atelier.seeded'); } catch (e) { /* noop */ }
 }
 
 // ---------- 统计 ----------

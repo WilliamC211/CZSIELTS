@@ -1,5 +1,6 @@
 // 雅思备考工坊 · 应用入口：路由、视图、对话框、交互
 import * as store from './store.js';
+import * as mat from './materials.js';
 import {
   SKILLS, SKILL_TYPES, CATEGORIES, STARTER_VOCAB, BAND_OPTIONS, correctToBand,
 } from './data.js';
@@ -235,6 +236,17 @@ function importDialog(text) {
     dlg.close();
     toast(msg);
     render();
+    // 若本地 IndexedDB 已存在对应文件，把「文件未包含」标记自愈为可用
+    (async () => {
+      let healed = 0;
+      for (const m of store.getState().materials) {
+        if (m.missing) {
+          const rec = await mat.getFile(m.id);
+          if (rec && rec.blob) { store.updateMaterial(m.id, { missing: false }); healed++; }
+        }
+      }
+      if (healed) toast(`已恢复 ${healed} 份本地已有的素材`);
+    })();
   });
 }
 
@@ -330,7 +342,7 @@ function todayGoal() {
       <div class="goal-block">
         <div class="goal-progress">
           <span class="g-num">${done}<small> / ${goal} 分钟</small></span>
-          <div class="goal-track"><div class="goal-fill" style="width:${pct}%"></div></div>
+          <div class="goal-track"><div class="goal-fill" id="goalFill" data-pct="${pct}"></div></div>
         </div>
         <p class="goal-copy">${done >= goal ? '目标达成，<b>做得漂亮</b>！' : `还差 <b>${rest} 分钟</b> 完成今日目标`}</p>
         <div class="goal-actions">
@@ -675,6 +687,14 @@ function settingsView() {
             <div class="dr-copy"><b>导入备份</b><p>从 JSON 文件恢复或合并进度</p></div>
             <button class="btn btn-ghost btn-sm" data-action="import">${icon('i-upload')} 选择文件</button>
           </div>
+          <div class="data-row">
+            <div class="dr-copy"><b>导出素材包（含文件）</b><p>把素材库所有文件打包为 JSON（可能较大）</p></div>
+            <button class="btn btn-ghost btn-sm" data-action="export-materials">${icon('i-download')} 导出</button>
+          </div>
+          <div class="data-row">
+            <div class="dr-copy"><b>导入素材包</b><p>从素材包 JSON 恢复文件到本浏览器</p></div>
+            <button class="btn btn-ghost btn-sm" data-action="import-materials">${icon('i-upload')} 选择文件</button>
+          </div>
           ${v.length === 0 ? `
           <div class="data-row">
             <div class="dr-copy"><b>载入示例词汇</b><p>内置 10 个雅思高频词，方便体验</p></div>
@@ -691,6 +711,228 @@ function settingsView() {
         <p class="storage-note">数据仅保存在当前浏览器的 localStorage 中，不会上传到任何服务器。换设备或清浏览器前，请先「导出备份」，再到新设备「导入备份」。建议每周导出一次。</p>
       </div>
     </div>`;
+}
+
+/* ================= 素材库 ================= */
+function materialKind(m) {
+  const t = (m.type || '').toLowerCase();
+  const n = (m.name || '').toLowerCase();
+  if (mat.isAudioType(t, n)) return 'audio';
+  if (mat.isImageType(t)) return 'image';
+  if (t.includes('pdf') || n.endsWith('.pdf')) return 'pdf';
+  if (mat.isTextType(t, n)) return 'text';
+  return 'other';
+}
+function matIconName(kind) {
+  return { audio: 'i-headphones', image: 'i-image', pdf: 'i-book', text: 'i-journal', other: 'i-file' }[kind] || 'i-file';
+}
+function fmtSize(bytes) {
+  if (!bytes) return '';
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB';
+  return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function materialsView() {
+  const skill = matViewState.skill;
+  const tabs = SKILLS.map((s) => `<button class="chip-filter ${s.id === skill ? 'active' : ''}" data-action="mat-skill" data-skill="${s.id}">${s.name} ${s.en}</button>`).join('');
+  const all = store.getState().materials;
+  const col = (category, label, sub) => {
+    const list = all.filter((m) => m.skill === skill && m.category === category);
+    const items = list.length ? list.map(matItemHTML).join('') : `<div class="mat-empty">还没有${label}，上传第一份吧。</div>`;
+    return `
+      <div class="mat-col">
+        <div class="mat-col-head"><h3>${label}</h3><span class="count">${list.length} 项</span></div>
+        <div class="upload-zone" data-drop="${skill}-${category}">
+          ${icon('i-upload')}
+          <p class="uz-main">${sub}</p>
+          <p class="uz-sub">支持音频 / 文本 / PDF / 图片 / 压缩包，可多选、可拖拽</p>
+          <span class="btn btn-ghost btn-sm uz-btn">${icon('i-upload')} 选择文件</span>
+          <input type="file" id="mat-input-${skill}-${category}" multiple hidden>
+        </div>
+        <div class="mat-list">${items}</div>
+      </div>`;
+  };
+  return `
+    <div class="section" style="margin-top:0">
+      <div class="section-head">
+        <h2 class="section-title">素材库</h2>
+        <span class="section-sub">${skillById(skill).name} · 共 ${all.filter((m) => m.skill === skill).length} 项</span>
+      </div>
+      <div class="mat-tabs">${tabs}</div>
+      <div class="mat-cols">
+        ${col('practice', '练习材料', '上传题目 / 音频 / 文本')}
+        ${col('answer', '答案', '上传答案 / 原文 / 解析')}
+      </div>
+      <div class="mat-hint">
+        <b>存储说明：</b>素材文件只保存在<b>当前浏览器的 IndexedDB</b> 中，不会上传到任何服务器；大音频不占 localStorage 额度。
+        换设备请用「设置 → 导出素材包（含文件）」打包带走；进度备份只含素材清单，不含文件本体。
+      </div>
+    </div>`;
+}
+
+function matItemHTML(m) {
+  const kind = materialKind(m);
+  const added = (m.addedAt || '').slice(0, 10);
+  return `
+    <div class="mat-item ${m.missing ? 'missing' : ''}">
+      <span class="mat-icon" data-kind="${kind}">${icon(matIconName(kind))}</span>
+      <div style="min-width:0">
+        <div class="mat-name">${esc(m.name)}${m.missing ? ' <span class="chip" data-accent="amber">文件未包含</span>' : ''}</div>
+        <div class="mat-meta"><span>${fmtSize(m.size)}</span><span>${added}</span>${m.source ? `<span class="src">${esc(m.source)}</span>` : ''}</div>
+      </div>
+      <div class="mat-actions">
+        <button class="icon-btn" data-action="mat-view" data-id="${m.id}" title="查看/播放">${icon(kind === 'audio' ? 'i-headphones' : 'i-eye')}</button>
+        <button class="icon-btn" data-action="mat-edit" data-id="${m.id}" title="编辑来源/备注">${icon('i-edit')}</button>
+        <button class="icon-btn" data-action="mat-delete" data-id="${m.id}" title="删除">${icon('i-trash')}</button>
+      </div>
+    </div>`;
+}
+
+async function matUpload(skill, category, fileList) {
+  const files = [...fileList];
+  if (!files.length) return;
+  let n = 0;
+  for (const f of files) {
+    const id = store.uid();
+    try {
+      await mat.putFile({ id, skill, category, name: f.name, type: f.type, size: f.size, blob: f });
+      store.addMaterial({ id, skill, category, name: f.name, type: f.type, size: f.size, source: '', note: '' });
+      n++;
+    } catch (e) {
+      console.warn('素材写入失败', e);
+    }
+  }
+  toast(`已添加 ${n} 份素材`);
+  render();
+}
+
+async function matViewDialog(m) {
+  const rec = await mat.getFile(m.id);
+  if (!rec || !rec.blob) { toast('文件不存在或未随备份导入'); return; }
+  const url = URL.createObjectURL(rec.blob);
+  const kind = materialKind(m);
+  let preview = '';
+  if (kind === 'audio') preview = `<audio class="audio-box" controls src="${url}"></audio>`;
+  else if (kind === 'image') preview = `<img class="media-preview" src="${url}" alt="${esc(m.name)}">`;
+  else if (kind === 'text') preview = `<div class="text-preview">${esc(await rec.blob.text())}</div>`;
+  else if (kind === 'pdf') preview = `<p style="font-size:13px;color:var(--ink-soft);margin:10px 0">PDF 无法内嵌预览，请下载或在新标签打开。</p>`;
+  else preview = `<p style="font-size:13px;color:var(--ink-soft);margin:10px 0">此类型无法预览，请下载查看。</p>`;
+  openDialog(`
+    <div class="dialog-head">
+      <div>
+        <h2 class="dialog-title">${esc(m.name)}</h2>
+        <p class="dialog-sub">${m.category === 'practice' ? '练习材料' : '答案'} · ${fmtSize(m.size)}${m.source ? ' · ' + esc(m.source) : ''}</p>
+      </div>
+      <button class="icon-btn" data-close aria-label="关闭">${icon('i-close')}</button>
+    </div>
+    ${preview}
+    ${m.note ? `<p style="font-size:13px;color:var(--ink-soft);margin-top:12px">备注：${esc(m.note)}</p>` : ''}
+    <div class="dialog-actions">
+      <a class="btn btn-ghost" href="${url}" download="${esc(m.name)}">${icon('i-download')} 下载</a>
+      ${kind === 'pdf' ? `<a class="btn btn-ghost" href="${url}" target="_blank" rel="noopener">${icon('i-eye')} 新标签打开</a>` : ''}
+      <button class="btn btn-primary" data-close>关闭</button>
+    </div>`, { onClose: () => URL.revokeObjectURL(url) });
+}
+
+async function matDownload(m) {
+  const rec = await mat.getFile(m.id);
+  if (!rec || !rec.blob) { toast('文件不存在'); return; }
+  const url = URL.createObjectURL(rec.blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = m.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+
+function editMaterialDialog(m) {
+  const dlg = openDialog(`
+    <div class="dialog-head">
+      <div><h2 class="dialog-title">编辑素材信息</h2><p class="dialog-sub">${esc(m.name)}</p></div>
+      <button class="icon-btn" data-close aria-label="关闭">${icon('i-close')}</button>
+    </div>
+    <form id="matEditForm">
+      <div class="field"><label for="me-source">来源（如：剑17 Test 3 / 官网样题）</label><input class="input" id="me-source" value="${esc(m.source || '')}" placeholder="可选"></div>
+      <div class="field"><label for="me-note">备注</label><textarea class="textarea" id="me-note" placeholder="可选">${esc(m.note || '')}</textarea></div>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" type="button" data-close>取消</button>
+        <button class="btn btn-primary" type="submit">保存</button>
+      </div>
+    </form>`);
+  dlg.dialog.querySelector('#matEditForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    store.updateMaterial(m.id, {
+      source: dlg.dialog.querySelector('#me-source').value.trim(),
+      note: dlg.dialog.querySelector('#me-note').value.trim(),
+    });
+    dlg.close();
+    toast('已保存');
+    render();
+  });
+}
+
+async function exportMaterialsPackage() {
+  const metas = store.getState().materials;
+  if (!metas.length) { toast('素材库为空，无需导出'); return; }
+  toast('正在打包素材，请稍候…');
+  const files = [];
+  for (const m of metas) {
+    const rec = await mat.getFile(m.id);
+    files.push({ ...m, dataUrl: rec && rec.blob ? await mat.blobToDataURL(rec.blob) : null });
+  }
+  const payload = { app: 'ielts-workbench', version: 1, kind: 'materials-package', savedAt: new Date().toISOString(), files };
+  const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `ielts-materials-${store.todayStr()}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  toast('素材包已导出（含文件，可能较大）');
+}
+
+async function importMaterialsPackage(text) {
+  let obj;
+  try { obj = JSON.parse(text); } catch (e) { toast('文件不是有效的 JSON'); return; }
+  if (!obj || obj.kind !== 'materials-package' || !Array.isArray(obj.files)) { toast('这不是素材包文件，请选择设置里导出的素材包'); return; }
+  const n = obj.files.length;
+  const dlg = openDialog(`
+    <div class="dialog-head">
+      <div><h2 class="dialog-title">导入素材包</h2><p class="dialog-sub">包含 ${n} 份素材${obj.savedAt ? ' · 导出于 ' + obj.savedAt.replace('T', ' ').slice(0, 16) : ''}</p></div>
+      <button class="icon-btn" data-close aria-label="关闭">${icon('i-close')}</button>
+    </div>
+    <p style="font-size:14px;color:var(--ink-soft);margin-bottom:16px">按 id 合并：已存在的素材会被覆盖，其余追加；不影响学习记录与词汇。</p>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" data-close>取消</button>
+      <button class="btn btn-primary" id="matImpOk">${icon('i-upload')} 导入</button>
+    </div>`);
+  dlg.dialog.querySelector('#matImpOk').addEventListener('click', async () => {
+    dlg.close();
+    toast('正在导入素材…');
+    let added = 0, overwritten = 0;
+    for (const f of obj.files) {
+      const meta = {
+        id: f.id, skill: f.skill, category: f.category, name: f.name, type: f.type, size: f.size,
+        source: f.source || '', note: f.note || '', addedAt: f.addedAt || new Date().toISOString(),
+      };
+      const exists = store.getState().materials.some((x) => x.id === f.id);
+      if (f.dataUrl) {
+        await mat.putFile({ ...meta, blob: mat.dataURLToBlob(f.dataUrl) });
+        if (exists) { store.updateMaterial(f.id, meta); overwritten++; }
+        else { store.addMaterial(meta); added++; }
+      } else {
+        meta.missing = true;
+        if (!exists) { store.addMaterial(meta); added++; }
+      }
+    }
+    toast(`素材导入完成：新增 ${added}，覆盖 ${overwritten}`);
+    render();
+  });
 }
 
 /* ================= 首次引导 ================= */
@@ -794,11 +1036,13 @@ function shuffle(arr) {
 /* ================= 路由 ================= */
 let vocabFilter = { search: '', cat: 'all', unlearnedOnly: false };
 let logFilter = { search: '', skill: 'all' };
+let matViewState = { skill: 'listening' };
 
 const ROUTES = [
   { match: /^$/, name: 'dashboard', title: '仪表盘' },
   { match: /^skills$/, name: 'skills', title: '练习场' },
   { match: /^skill\/(.+)$/, name: 'skill', title: '' },
+  { match: /^materials$/, name: 'materials', title: '素材库' },
   { match: /^vocab$/, name: 'vocab', title: '词汇本' },
   { match: /^log$/, name: 'log', title: '学习日志' },
   { match: /^settings$/, name: 'settings', title: '设置' },
@@ -828,6 +1072,7 @@ function render() {
     const route = parseRoute();
     if (route.name === 'dashboard') html = dashboard();
     else if (route.name === 'skills') html = skillsOverview();
+    else if (route.name === 'materials') html = materialsView();
     else if (route.name === 'skill') html = skillDetail(route.param);
     else if (route.name === 'vocab') html = vocabView();
     else if (route.name === 'log') html = logView();
@@ -875,6 +1120,35 @@ function bindViewEvents() {
   const lgSkill = document.getElementById('lg-skill');
   if (lgSkill) lgSkill.addEventListener('change', (e) => { logFilter.skill = e.target.value; render(); });
 
+  // 素材库：文件选择
+  document.querySelectorAll('[id^="mat-input-"]').forEach((input) => {
+    const [skill, category] = input.id.split('-').slice(2);
+    input.addEventListener('change', () => { if (input.files.length) matUpload(skill, category, input.files); input.value = ''; });
+  });
+  // 今日目标进度条：挂载后从 0 生长到目标值（一次性作者时刻）
+  const goalFill = document.getElementById('goalFill');
+  if (goalFill) {
+    const pct = (Number(goalFill.dataset.pct) || 0) / 100;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      goalFill.style.setProperty('--fill', String(pct));
+    }));
+  }
+
+  // 素材库：拖拽上传
+  document.querySelectorAll('.upload-zone[data-drop]').forEach((zone) => {
+    const [skill, category] = zone.dataset.drop.split('-');
+    zone.addEventListener('click', (e) => {
+      if (e.target.closest('.icon-btn, a, button')) return;
+      zone.querySelector('input[type="file"]').click();
+    });
+    zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('drag'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('drag'));
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      zone.classList.remove('drag');
+      if (e.dataTransfer.files.length) matUpload(skill, category, e.dataTransfer.files);
+    });
+  });
 }
 
 function rerenderKeepFocus(id) {
@@ -926,7 +1200,7 @@ function onViewClick(e) {
     render();
   } else if (action === 'reset') {
     confirmDialog('清空全部数据？', '本浏览器中的所有学习记录与词汇将被永久删除。建议先导出备份。', { danger: true, okText: '清空' }).then((ok) => {
-      if (ok) { store.resetAll(); localStorage.removeItem(ONBOARD_KEY); vocabFilter = { search: '', cat: 'all', unlearnedOnly: false }; logFilter = { search: '', skill: 'all' }; toast('已清空'); render(); }
+      if (ok) { store.resetAll(); mat.clearAllFiles().catch(() => {}); localStorage.removeItem(ONBOARD_KEY); vocabFilter = { search: '', cat: 'all', unlearnedOnly: false }; logFilter = { search: '', skill: 'all' }; matViewState = { skill: 'listening' }; toast('已清空'); render(); }
     });
   } else if (action === 'save-profile') {
     const name = document.getElementById('set-name').value.trim();
@@ -944,6 +1218,30 @@ function onViewClick(e) {
   } else if (action === 'start-blank') {
     localStorage.setItem(ONBOARD_KEY, '1');
     render();
+  } else if (action === 'mat-skill') {
+    matViewState.skill = el.dataset.skill;
+    render();
+  } else if (action === 'mat-view') {
+    const m = store.getState().materials.find((x) => x.id === el.dataset.id);
+    if (m) matViewDialog(m);
+  } else if (action === 'mat-edit') {
+    const m = store.getState().materials.find((x) => x.id === el.dataset.id);
+    if (m) editMaterialDialog(m);
+  } else if (action === 'mat-delete') {
+    const m = store.getState().materials.find((x) => x.id === el.dataset.id);
+    if (!m) return;
+    confirmDialog('删除这份素材？', `「${m.name}」将从本浏览器中移除。`, { danger: true, okText: '删除' }).then((ok) => {
+      if (ok) {
+        mat.removeFile(m.id).catch(() => {});
+        store.removeMaterialMeta(m.id);
+        toast('已删除');
+        render();
+      }
+    });
+  } else if (action === 'export-materials') {
+    exportMaterialsPackage();
+  } else if (action === 'import-materials') {
+    document.getElementById('materialsInput').click();
   }
 }
 
@@ -987,9 +1285,24 @@ function init() {
     const file = importInput.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => importDialog(reader.result);
+    reader.onload = () => {
+      let obj = null;
+      try { obj = JSON.parse(reader.result); } catch (e) { /* fall through */ }
+      if (obj && obj.kind === 'materials-package') importMaterialsPackage(reader.result);
+      else importDialog(reader.result);
+    };
     reader.readAsText(file);
     importInput.value = '';
+  });
+
+  // 素材包导入
+  document.getElementById('materialsInput').addEventListener('change', () => {
+    const file = document.getElementById('materialsInput').files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => importMaterialsPackage(reader.result);
+    reader.readAsText(file);
+    document.getElementById('materialsInput').value = '';
   });
 
   // 快捷键
